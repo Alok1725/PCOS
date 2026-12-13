@@ -1,11 +1,18 @@
-import { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Label } from '../components/ui/label';
-import { HeartPulse } from 'lucide-react';
+import { Wordmark } from '../components/layout/Navbar';
+import { authErrorMessage, validateEmail, validatePassword, EMAIL_MAX, PASSWORD_MIN } from '../lib/authErrors';
+import { safeNext } from '../lib/session';
+
+// Why someone landed on the login page without asking to (set by AuthContext).
+const REASON_MESSAGES = {
+  session_expired: 'Your session ended. Log in again.',
+  signed_out: 'You logged out in another tab. Log in again to continue.',
+};
 
 function GoogleIcon() {
   return (
@@ -26,161 +33,226 @@ function GitHubIcon() {
   );
 }
 
+// Shared frame for the sign-in pages: wordmark, then a bordered card with the heading.
+export function AuthLayout({ title, description, children, footer }) {
+  return (
+    <div className="flex min-h-screen flex-col bg-background px-5 py-10 text-foreground sm:py-16">
+      <main className="mx-auto w-full max-w-[26rem]">
+        <Wordmark className="mb-8" />
+        <div className="rounded-xl border border-border bg-card p-6 text-card-foreground sm:p-8">
+          <h1 className="font-display text-2xl font-medium leading-tight sm:text-[1.75rem]">{title}</h1>
+          {description && (
+            <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{description}</p>
+          )}
+          <div className="mt-6">{children}</div>
+        </div>
+        {footer && <div className="mt-6 text-sm">{footer}</div>}
+      </main>
+    </div>
+  );
+}
+
+// Quiet full-page status used while a sign-in step is in progress.
+export function AuthStatus({ message }) {
+  return (
+    <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-background px-5 text-foreground">
+      <Wordmark />
+      <p className="text-sm text-muted-foreground" role="status">{message}</p>
+    </div>
+  );
+}
+
 export default function Auth({ isSignUp }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [oauthLoading, setOauthLoading] = useState(null);
   const [error, setError] = useState(null);
+  const [fieldError, setFieldError] = useState(null); // 'email' | 'password' | null
   const { signIn, signUp, signInWithGoogle, signInWithGitHub } = useAuth();
-  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const next = safeNext(searchParams.get('next'));
+  const reasonMessage = REASON_MESSAGES[searchParams.get('reason')] || null;
+  const submittingRef = useRef(false); // blocks a second submit before React re-renders
 
   const [emailSent, setEmailSent] = useState(false);
+  const cleanEmail = email.trim();
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submittingRef.current || oauthLoading) return;
+
+    const emailProblem = validateEmail(cleanEmail);
+    const passwordProblem = validatePassword(password, { isNew: isSignUp });
+    if (emailProblem || passwordProblem) {
+      setError(emailProblem || passwordProblem);
+      setFieldError(emailProblem ? 'email' : 'password');
+      return;
+    }
+
+    submittingRef.current = true;
     setLoading(true);
     setError(null);
+    setFieldError(null);
 
     try {
       if (isSignUp) {
-        const data = await signUp(email, password);
-        if (data?.session) {
-          navigate('/onboarding');
-        } else {
+        const data = await signUp(cleanEmail, password);
+        // With a session, the signed-in user is sent on by PublicOnlyRoute (to onboarding).
+        if (!data?.session) {
           setEmailSent(true);
+          submittingRef.current = false;
+          setLoading(false);
         }
       } else {
-        await signIn(email, password);
-        navigate('/dashboard');
+        // On success PublicOnlyRoute takes over: back to `next`, onboarding, or the dashboard.
+        await signIn(cleanEmail, password);
       }
     } catch (err) {
-      setError(err.message);
-    } finally {
+      setError(authErrorMessage(err, isSignUp ? 'signup' : 'signin'));
+      // Only a failure re-enables the button; after success it stays disabled until we navigate away.
+      submittingRef.current = false;
       setLoading(false);
     }
   };
 
   const handleOAuth = async (provider) => {
+    if (submittingRef.current || oauthLoading) return;
     setOauthLoading(provider);
     setError(null);
+    setFieldError(null);
     try {
-      if (provider === 'google') await signInWithGoogle();
-      else await signInWithGitHub();
+      if (provider === 'google') await signInWithGoogle(next);
+      else await signInWithGitHub(next);
     } catch (err) {
-      setError(err.message);
+      setError(authErrorMessage(err, 'oauth'));
       setOauthLoading(null);
     }
   };
 
+  const otherPage = `${isSignUp ? '/login' : '/signup'}${next ? `?next=${encodeURIComponent(next)}` : ''}`;
+
+  if (emailSent) {
+    return (
+      <AuthLayout
+        title="Check your email"
+        description={<>We sent a confirmation link to <span className="break-all font-medium text-foreground">{cleanEmail}</span>. Open it to activate your account, then come back to log in.</>}
+      >
+        <p className="text-sm text-muted-foreground">If you can't find it, check your spam folder.</p>
+        <Button asChild variant="outline" className="mt-6 w-full">
+          <Link to="/login">Go to log in</Link>
+        </Button>
+      </AuthLayout>
+    );
+  }
+
   return (
-    <div className="min-h-screen flex items-center justify-center bg-secondary/30 p-4">
-      <Card className="w-full max-w-md shadow-lg border-none">
-        <CardHeader className="space-y-4 items-center text-center">
-          <Link to="/" className="flex items-center gap-2 mb-2">
-            <HeartPulse className="h-8 w-8 text-primary" />
-            <span className="text-2xl font-bold text-primary">CycleSync</span>
+    <AuthLayout
+      title={isSignUp ? 'Create your account' : 'Log in to CycleSync'}
+      description={isSignUp
+        ? 'Sign up with your email, or use Google or GitHub.'
+        : 'Welcome back. Enter your email and password.'}
+      footer={
+        <p className="text-muted-foreground">
+          {isSignUp ? 'Already have an account? ' : 'New to CycleSync? '}
+          <Link
+            to={otherPage}
+            className="rounded-sm font-medium text-primary underline underline-offset-4"
+          >
+            {isSignUp ? 'Log in' : 'Create an account'}
           </Link>
-          <CardTitle className="text-2xl">{isSignUp ? 'Create an Account' : 'Welcome Back'}</CardTitle>
-          <CardDescription>
-            {isSignUp ? 'Enter your details to get started.' : 'Enter your email to login to your account.'}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {emailSent ? (
-            <div className="space-y-4 text-center py-2">
-              <p className="text-sm text-muted-foreground">
-                We sent a confirmation link to <strong>{email}</strong>. Click it to activate your account, then come back to log in.
-              </p>
-              <p className="text-xs text-muted-foreground">Check your spam folder if you don't see it.</p>
-              <Link to="/login">
-                <Button variant="outline" className="w-full">Go to Login</Button>
-              </Link>
-            </div>
-          ) : (
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="email">Email</Label>
-              <Input
-                id="email"
-                type="email"
-                placeholder="you@example.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="password">Password</Label>
-              <Input
-                id="password"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-              />
-            </div>
-            
+        </p>
+      }
+    >
+      {reasonMessage && (
+        <p role="status" className="mb-5 rounded-md border border-border bg-muted px-3 py-2 text-sm text-foreground">
+          {reasonMessage}
+        </p>
+      )}
+      <form onSubmit={handleSubmit} noValidate className="space-y-5">
+        <div className="space-y-2">
+          <Label htmlFor="email">Email</Label>
+          <Input
+            id="email"
+            type="email"
+            autoComplete="email"
+            placeholder="you@example.com"
+            maxLength={EMAIL_MAX}
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            aria-invalid={fieldError === 'email' || undefined}
+            aria-describedby={error ? 'auth-error' : undefined}
+            required
+          />
+        </div>
+        <div className="space-y-2">
+          <div className="flex items-baseline justify-between gap-4">
+            <Label htmlFor="password">Password</Label>
             {!isSignUp && (
-              <div className="text-right">
-                <Link to="/forgot-password" className="text-xs text-muted-foreground hover:text-primary hover:underline">
-                  Forgot password?
-                </Link>
-              </div>
+              <Link
+                to="/forgot-password"
+                className="rounded-sm text-sm text-muted-foreground underline-offset-4 hover:text-primary hover:underline"
+              >
+                Forgot password?
+              </Link>
             )}
-
-            {error && <p className="text-sm text-destructive font-medium">{error}</p>}
-
-            <Button type="submit" className="w-full" disabled={loading}>
-              {loading ? 'Processing...' : (isSignUp ? 'Sign Up' : 'Login')}
-            </Button>
-          </form>
+          </div>
+          <Input
+            id="password"
+            type="password"
+            autoComplete={isSignUp ? 'new-password' : 'current-password'}
+            aria-describedby={[isSignUp && 'password-hint', error && 'auth-error'].filter(Boolean).join(' ') || undefined}
+            aria-invalid={fieldError === 'password' || undefined}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+          />
+          {isSignUp && (
+            <p id="password-hint" className="text-xs text-muted-foreground">At least {PASSWORD_MIN} characters.</p>
           )}
+        </div>
 
-          {!emailSent && (<>
-          <div className="relative my-6">
-            <div className="absolute inset-0 flex items-center">
-              <span className="w-full border-t border-border" />
-            </div>
-            <div className="relative flex justify-center text-xs uppercase">
-              <span className="bg-card px-2 text-muted-foreground">or continue with</span>
-            </div>
-          </div>
+        {error && (
+          <p id="auth-error" role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+            {error}
+          </p>
+        )}
 
-          <div className="grid grid-cols-2 gap-3">
-            <Button
-              type="button"
-              variant="outline"
-              className="w-full gap-2"
-              onClick={() => handleOAuth('google')}
-              disabled={!!oauthLoading || loading}
-            >
-              <GoogleIcon />
-              {oauthLoading === 'google' ? 'Redirecting...' : 'Google'}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              className="w-full gap-2"
-              onClick={() => handleOAuth('github')}
-              disabled={!!oauthLoading || loading}
-            >
-              <GitHubIcon />
-              {oauthLoading === 'github' ? 'Redirecting...' : 'GitHub'}
-            </Button>
-          </div>
+        <Button type="submit" className="w-full" disabled={loading || !!oauthLoading} aria-busy={loading || undefined}>
+          {loading
+            ? (isSignUp ? 'Creating account…' : 'Logging in…')
+            : (isSignUp ? 'Create account' : 'Log in')}
+        </Button>
+      </form>
 
-          <div className="mt-6 text-center text-sm">
-            <span className="text-muted-foreground">
-              {isSignUp ? 'Already have an account? ' : "Don't have an account? "}
-            </span>
-            <Link to={isSignUp ? '/login' : '/signup'} className="text-primary font-semibold hover:underline">
-              {isSignUp ? 'Login here' : 'Sign up'}
-            </Link>
-          </div>
-          </>)}
-        </CardContent>
-      </Card>
-    </div>
+      <div className="my-6 flex items-center gap-3 text-sm text-muted-foreground">
+        <span className="h-px flex-1 bg-border" aria-hidden="true" />
+        Or continue with
+        <span className="h-px flex-1 bg-border" aria-hidden="true" />
+      </div>
+
+      <div className="grid grid-cols-2 gap-3">
+        <Button
+          type="button"
+          variant="outline"
+          className="w-full gap-2"
+          onClick={() => handleOAuth('google')}
+          disabled={!!oauthLoading || loading}
+        >
+          <GoogleIcon />
+          {oauthLoading === 'google' ? 'Redirecting…' : 'Google'}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          className="w-full gap-2"
+          onClick={() => handleOAuth('github')}
+          disabled={!!oauthLoading || loading}
+        >
+          <GitHubIcon />
+          {oauthLoading === 'github' ? 'Redirecting…' : 'GitHub'}
+        </Button>
+      </div>
+    </AuthLayout>
   );
 }

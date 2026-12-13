@@ -1,8 +1,13 @@
 import express from 'express';
 import { getChatCompletion } from '../services/aiProvider.js';
 import { supabase } from '../utils/db.js';
+import { sendServerError, badRequest } from '../utils/errors.js';
+import { clip, numOrNull, riskLevelOrUnknown, checkStringArray } from '../utils/validate.js';
 
 const router = express.Router();
+
+// Single-line, bounded text to embed in a prompt
+const promptText = (v, max) => clip(v, max).replace(/[\r\n`]+/g, ' ').trim();
 
 // Helper to safely parse JSON from model output
 function safeJsonParse(text, defaultVal = {}) {
@@ -17,13 +22,20 @@ function safeJsonParse(text, defaultVal = {}) {
 // Generate AI tips based on user's PCOS status
 router.post('/tips', async (req, res) => {
   try {
-    const { riskLevel, symptoms, category } = req.body;
+    const riskLevel = riskLevelOrUnknown(req.body.riskLevel);
+    const category = promptText(req.body.category, 50);
+    let symptoms = [];
+    if (req.body.symptoms !== undefined && req.body.symptoms !== null) {
+      const check = checkStringArray(req.body.symptoms, 'symptoms', { maxItems: 30, maxLen: 50 });
+      if (!check.ok) return badRequest(res, check.error);
+      symptoms = check.value.map(x => promptText(x, 50));
+    }
 
     const prompt = `You are a women's health expert specializing in PCOS management.
 
 Patient context:
-- PCOS Risk Level: ${riskLevel || 'unknown'}
-- Current symptoms: ${symptoms?.join(', ') || 'none specified'}
+- PCOS Risk Level: ${riskLevel}
+- Current symptoms: ${symptoms.join(', ') || 'none specified'}
 - Category requested: ${category || 'general'}
 
 Generate 5 unique, practical, and specific health tips for this patient. Each tip should be actionable and different from generic advice. Include a mix of:
@@ -59,15 +71,15 @@ Rules:
     const tips = Array.isArray(parsed) ? parsed : parsed.tips || parsed.data || [];
     res.json({ tips });
   } catch (e) {
-    console.error('[AI Tips] Error:', e.message);
-    res.status(500).json({ error: e.message });
+    sendServerError(res, e, 'AI Tips', 'Failed to generate tips. Please try again.');
   }
 });
 
 // Generate AI motivational quote
 router.post('/quote', async (req, res) => {
   try {
-    const { riskLevel, userName } = req.body;
+    const { riskLevel } = req.body;
+    const userName = promptText(req.body.userName, 80);
 
     const prompt = `Generate 1 unique motivational wellness quote for a woman ${
       riskLevel === 'pcos_positive'
@@ -106,10 +118,13 @@ Make it empowering, specific to women's health, and different from generic motiv
 // AI-powered FAQ answers
 router.post('/faq', async (req, res) => {
   try {
-    const { question, riskLevel } = req.body;
+    const { question } = req.body;
+    if (typeof question !== 'string' || !question.trim()) return badRequest(res, 'question is required');
+    if (question.length > 1000) return badRequest(res, 'question must be at most 1000 characters');
+    const riskLevel = riskLevelOrUnknown(req.body.riskLevel);
     const completion = await getChatCompletion({
       systemPrompt: "You are a knowledgeable women's health advisor. Give clear, empathetic, evidence-based answers. Keep response under 200 words. Do not diagnose.",
-      messages: [{ role: 'user', content: `Patient PCOS risk level: ${riskLevel || 'unknown'}. Question: ${question}` }],
+      messages: [{ role: 'user', content: `Patient PCOS risk level: ${riskLevel}. Question: ${question.trim()}` }],
       temperature: 0.4,
       maxTokens: 500,
       jsonMode: false,
@@ -117,8 +132,7 @@ router.post('/faq', async (req, res) => {
 
     res.json({ answer: completion.text || 'Unable to generate answer.' });
   } catch (e) {
-    console.error('[AI FAQ] Error:', e.message);
-    res.status(500).json({ error: e.message });
+    sendServerError(res, e, 'AI FAQ', 'Failed to answer your question. Please try again.');
   }
 });
 
@@ -129,9 +143,9 @@ router.post('/weekly-digest', async (req, res) => {
     const weekAgo = new Date(Date.now() - 7 * 86400000).toISOString().split('T')[0];
 
     const [symptoms, water, mood, cycle] = await Promise.all([
-      supabase.from('symptom_logs').select('*').eq('user_id', userId).gte('logged_date', weekAgo),
-      supabase.from('water_logs').select('*').eq('user_id', userId).gte('logged_date', weekAgo),
-      supabase.from('mood_logs').select('*').eq('user_id', userId).gte('logged_date', weekAgo),
+      supabase.from('symptom_logs').select('*').eq('user_id', userId).gte('log_date', weekAgo),
+      supabase.from('water_logs').select('*').eq('user_id', userId).gte('log_date', weekAgo),
+      supabase.from('mood_logs').select('*').eq('user_id', userId).gte('log_date', weekAgo),
       supabase.from('cycle_logs').select('*').eq('user_id', userId).order('start_date', { ascending: false }).limit(3),
     ]);
 
@@ -170,8 +184,7 @@ Be warm, supportive. Celebrate wins. If data is sparse, encourage more tracking 
     const digest = safeJsonParse(completion.text, {});
     res.json(digest);
   } catch (e) {
-    console.error('[AI Digest] Error:', e.message);
-    res.status(500).json({ error: e.message });
+    sendServerError(res, e, 'AI Digest', 'Failed to generate your weekly digest. Please try again.');
   }
 });
 
@@ -182,7 +195,7 @@ router.post('/symptom-patterns', async (req, res) => {
     const monthAgo = new Date(Date.now() - 30 * 86400000).toISOString().split('T')[0];
 
     const [symptoms, cycle] = await Promise.all([
-      supabase.from('symptom_logs').select('*').eq('user_id', userId).gte('logged_date', monthAgo).order('logged_date'),
+      supabase.from('symptom_logs').select('*').eq('user_id', userId).gte('log_date', monthAgo).order('log_date'),
       supabase.from('cycle_logs').select('*').eq('user_id', userId).order('start_date', { ascending: false }).limit(6),
     ]);
 
@@ -192,7 +205,7 @@ router.post('/symptom-patterns', async (req, res) => {
 
     const prompt = `Analyze these PCOS symptom logs for patterns and correlations:
 
-Symptoms (30 days): ${JSON.stringify(symptoms.data?.map(s => ({ date: s.logged_date, symptoms: s.symptoms })))}
+Symptoms (30 days): ${JSON.stringify(symptoms.data?.map(s => ({ date: s.log_date, symptoms: s.symptoms })))}
 Cycle data: ${JSON.stringify(cycle.data?.map(c => ({ start: c.start_date, end: c.end_date })))}
 
 Respond with JSON:
@@ -218,25 +231,29 @@ Look for: symptom clusters, cyclical patterns around periods, frequency changes 
     const result = safeJsonParse(completion.text, {});
     res.json(result);
   } catch (e) {
-    console.error('[AI Patterns] Error:', e.message);
-    res.status(500).json({ error: e.message });
+    sendServerError(res, e, 'AI Patterns', 'Failed to analyze symptom patterns. Please try again.');
   }
 });
 
 // ═══ AI Smart Diet Swap ═══
 router.post('/diet-swap', async (req, res) => {
   try {
-    const { currentMeal, mealType, riskLevel } = req.body;
+    if (req.body.currentMeal !== undefined && req.body.currentMeal !== null && (typeof req.body.currentMeal !== 'string' || req.body.currentMeal.length > 300)) {
+      return badRequest(res, 'currentMeal must be text of at most 300 characters');
+    }
+    const currentMeal = promptText(req.body.currentMeal, 300).replace(/"/g, "'") || 'general meal';
+    const mealType = promptText(req.body.mealType, 30) || 'any';
+    const riskLevel = riskLevelOrUnknown(req.body.riskLevel);
 
     const prompt = `Suggest a PCOS-friendly alternative for this meal:
 
-Current: ${currentMeal || 'general meal'}
-Meal type: ${mealType || 'any'}
-PCOS risk: ${riskLevel || 'unknown'}
+Current: ${currentMeal}
+Meal type: ${mealType}
+PCOS risk: ${riskLevel}
 
 Respond with JSON:
 {
-  "original": "${currentMeal || 'general meal'}",
+  "original": "${currentMeal}",
   "alternative": "<PCOS-friendly alternative>",
   "reason": "<why this swap helps PCOS, 1 sentence>",
   "calories": "<approximate calories>",
@@ -256,8 +273,7 @@ Focus on anti-inflammatory, low-glycemic options.`;
     const result = safeJsonParse(completion.text, {});
     res.json(result);
   } catch (e) {
-    console.error('[AI Diet] Error:', e.message);
-    res.status(500).json({ error: e.message });
+    sendServerError(res, e, 'AI Diet', 'Failed to suggest a diet swap. Please try again.');
   }
 });
 
@@ -302,27 +318,30 @@ Be encouraging and supportive regardless of trend. Focus on progress.`;
     const result = safeJsonParse(completion.text, {});
     res.json({ analysis: result, assessmentCount: assessments.length });
   } catch (e) {
-    console.error('[AI Trend] Error:', e.message);
-    res.status(500).json({ error: e.message });
+    sendServerError(res, e, 'AI Trend', 'Failed to analyze your risk trend. Please try again.');
   }
 });
 
 // ═══ AI Doctor Appointment Prep ═══
 router.post('/doctor-prep', async (req, res) => {
   try {
-    const { riskLevel, parsedValues, aiSummary } = req.body;
+    const { parsedValues } = req.body;
+    const riskLevel = riskLevelOrUnknown(req.body.riskLevel);
+    const aiSummary = promptText(req.body.aiSummary, 2000);
 
-    const hormonesText = parsedValues
+    // Only short keys with numeric values (hormone levels) go into the prompt
+    const hormonesText = parsedValues && typeof parsedValues === 'object' && !Array.isArray(parsedValues)
       ? Object.entries(parsedValues)
-          .filter(([, v]) => v !== null && v !== undefined)
-          .map(([k, v]) => `${k}: ${v}`)
-          .join(', ')
+          .slice(0, 20)
+          .filter(([k, v]) => /^[a-z0-9_]{1,40}$/i.test(k) && numOrNull(v) !== null)
+          .map(([k, v]) => `${k}: ${numOrNull(v)}`)
+          .join(', ') || 'Not available'
       : 'Not available';
 
     const prompt = `You are a women's health advocate helping a PCOS patient prepare for her doctor appointment.
 
 Patient data:
-- PCOS Risk Level: ${riskLevel || 'unknown'}
+- PCOS Risk Level: ${riskLevel}
 - Hormone Values: ${hormonesText}
 - AI Assessment Summary: ${aiSummary || 'Not available'}
 
@@ -358,8 +377,7 @@ Rules:
     const result = safeJsonParse(completion.text, {});
     res.json(result);
   } catch (e) {
-    console.error('[Doctor Prep] Error:', e.message);
-    res.status(500).json({ error: e.message });
+    sendServerError(res, e, 'Doctor Prep', 'Failed to prepare doctor questions. Please try again.');
   }
 });
 

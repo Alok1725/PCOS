@@ -1,20 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import Sidebar from '../components/layout/Sidebar';
-import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
+import { Card, CardContent } from '../components/ui/card';
 import { Button } from '../components/ui/button';
-import { Input } from '../components/ui/input';
-import { Heart, Send, MessageSquare, Tag, User, Trash2, Share2, Check } from 'lucide-react';
+import { Textarea } from '../components/ui/textarea';
+import { Heart, PenLine, MessageSquare, Trash2, Share2, Check } from 'lucide-react';
 
 const TAGS = ['all', 'diet', 'exercise', 'mental_health', 'success_story', 'tips', 'question'];
-const TAG_COLORS = {
-  diet: 'bg-pink-100 text-pink-700 dark:bg-pink-900/30 dark:text-pink-400',
-  exercise: 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400',
-  mental_health: 'bg-pink-100 text-pink-600 dark:bg-pink-900/20 dark:text-pink-300',
-  success_story: 'bg-rose-50 text-rose-600 dark:bg-rose-900/20 dark:text-rose-300',
-  tips: 'bg-pink-50 text-pink-600 dark:bg-pink-900/20 dark:text-pink-400',
-  question: 'bg-rose-100 text-rose-600 dark:bg-rose-900/30 dark:text-rose-400',
-};
 
 import { api } from '../lib/api';
 
@@ -29,6 +21,16 @@ export default function Community() {
   const [displayName, setDisplayName] = useState('Anonymous Warrior');
   const [showCompose, setShowCompose] = useState(false);
   const [copiedId, setCopiedId] = useState(null);
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [postError, setPostError] = useState('');
+  const [likingIds, setLikingIds] = useState(() => new Set());
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
+  const fetchIdRef = useRef(0);
 
   const copyToClipboard = async (postId) => {
     const url = `${window.location.origin}/community?post=${postId}`;
@@ -53,18 +55,51 @@ export default function Community() {
       setTimeout(() => setCopiedId(null), 2000);
     } catch (err) {
       console.error('Copy failed:', err);
+      setActionError("Couldn't copy the link. You can copy it from the address bar instead.");
     }
   };
 
-  const fetchPosts = (tag) => {
-    setLoading(true);
-    const path = tag && tag !== 'all' ? `/api/community?tag=${tag}` : `/api/community`;
-    api.get(path)
-      .then(d => { setPosts(d.posts || []); setLoading(false); })
-      .catch(() => setLoading(false));
+  // Loads one page of posts. Page 1 replaces the list; later pages append.
+  // A request id drops responses for a tag the user has already moved away from.
+  const fetchPosts = (tag, pageNum = 1) => {
+    const reqId = ++fetchIdRef.current;
+    if (pageNum === 1) setLoading(true); else setLoadingMore(true);
+    setLoadError('');
+    const params = new URLSearchParams({ page: String(pageNum) });
+    if (tag && tag !== 'all') params.set('tag', tag);
+    api.get(`/api/community?${params}`)
+      .then(d => {
+        if (reqId !== fetchIdRef.current) return;
+        const list = Array.isArray(d?.posts) ? d.posts : [];
+        setPosts(prev => {
+          if (pageNum === 1) return list;
+          const seen = new Set(prev.map(p => p.id));
+          return [...prev, ...list.filter(p => !seen.has(p.id))];
+        });
+        setTotal(typeof d?.total === 'number' ? d.total : null);
+        setPage(pageNum);
+      })
+      .catch(err => {
+        if (reqId !== fetchIdRef.current) return;
+        setLoadError(err.message || "Couldn't load posts. Please try again.");
+      })
+      .finally(() => {
+        if (reqId !== fetchIdRef.current) return;
+        setLoading(false);
+        setLoadingMore(false);
+      });
   };
 
-  useEffect(() => { fetchPosts(activeTag); }, [activeTag]);
+  useEffect(() => {
+    fetchPosts(activeTag, 1);
+  }, [activeTag]);
+
+  // A shared link (/community?post=<id>) scrolls to that post once it's loaded
+  const sharedPostId = new URLSearchParams(window.location.search).get('post');
+  useEffect(() => {
+    if (!sharedPostId || loading) return;
+    document.getElementById(`post-${sharedPostId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [sharedPostId, loading]);
 
   useEffect(() => {
     if (!user) return;
@@ -74,27 +109,59 @@ export default function Community() {
   }, [user]);
 
   const handlePost = async () => {
-    if (!newPost.trim()) return;
+    if (!newPost.trim() || posting) return;
     setPosting(true);
+    setPostError('');
     try {
       const data = await api.post('/api/community', { displayName, content: newPost.trim(), tags: newTags });
-      setPosts(prev => [data, ...prev]);
+      // Only show it in the current list if it matches the active tag filter
+      if (activeTag === 'all' || (data?.tags || []).includes(activeTag)) {
+        setPosts(prev => [data, ...prev]);
+      }
+      setTotal(t => (typeof t === 'number' ? t + 1 : t));
       setNewPost('');
       setNewTags([]);
       setShowCompose(false);
-    } catch (e) { console.error(e); }
+    } catch (e) {
+      console.error(e);
+      setPostError(e.message || "Couldn't publish your post. Please try again.");
+    }
     finally { setPosting(false); }
   };
 
   const handleLike = async (postId) => {
-    const updated = await api.patch(`/api/community/${postId}/like`, {});
-    setPosts(prev => prev.map(p => p.id === postId ? { ...p, likes: updated.likes, liked_by: updated.liked_by } : p));
+    if (likingIds.has(postId)) return; // ignore double-clicks while a like is in flight
+    setActionError('');
+    setLikingIds(prev => new Set(prev).add(postId));
+    try {
+      const updated = await api.patch(`/api/community/${postId}/like`, {});
+      setPosts(prev => prev.map(p => p.id === postId ? { ...p, likes: updated.likes, liked_by: updated.liked_by } : p));
+    } catch (err) {
+      setActionError(err.status === 404
+        ? 'That post no longer exists.'
+        : err.message || "Couldn't update your like. Please try again.");
+      if (err.status === 404) setPosts(prev => prev.filter(p => p.id !== postId));
+    } finally {
+      setLikingIds(prev => { const next = new Set(prev); next.delete(postId); return next; });
+    }
   };
 
   const handleDelete = async (postId) => {
-    await api.delete(`/api/community/${postId}`);
-    setPosts(prev => prev.filter(p => p.id !== postId));
+    setActionError('');
+    setDeletingId(postId);
+    try {
+      await api.delete(`/api/community/${postId}`);
+      setPosts(prev => prev.filter(p => p.id !== postId));
+      setTotal(t => (typeof t === 'number' ? Math.max(0, t - 1) : t));
+      setConfirmDeleteId(null);
+    } catch (err) {
+      setActionError(err.message || "Couldn't delete your post. Please try again.");
+    } finally {
+      setDeletingId(null);
+    }
   };
+
+  const hasMore = typeof total === 'number' ? posts.length < total : false;
 
   const timeAgo = (date) => {
     const seconds = Math.floor((Date.now() - new Date(date).getTime()) / 1000);
@@ -108,58 +175,66 @@ export default function Community() {
   };
 
   return (
-    <div className="flex h-screen overflow-hidden bg-background gradient-mesh-bg">
+    <div className="flex h-screen overflow-hidden bg-background">
       <Sidebar />
       <main className="flex-1 overflow-y-auto w-full pb-24 md:pb-0">
         <div className="p-4 md:p-6 max-w-3xl mx-auto space-y-4">
           {/* Header */}
           <div className="flex items-center justify-between">
             <div>
-              <h1 className="text-2xl font-bold">Community 💗</h1>
-              <p className="text-sm text-muted-foreground">Connect with other warriors. Share, support, inspire.</p>
+              <h1 className="font-display text-2xl md:text-3xl font-semibold tracking-tight">Community</h1>
+              <p className="text-sm text-muted-foreground mt-1">Connect with other warriors. Share, support, inspire.</p>
             </div>
             <Button
               onClick={() => setShowCompose(!showCompose)}
-              className="bg-gradient-to-r from-pink-500 to-rose-500 text-white hover:from-pink-600 hover:to-rose-600"
+              aria-expanded={showCompose}
               size="sm"
             >
-              <Send className="h-4 w-4 mr-1.5" /> Share
+              <PenLine className="h-4 w-4 mr-1.5" aria-hidden="true" /> New post
             </Button>
           </div>
 
           {/* Compose */}
           {showCompose && (
-            <Card className="glass-card fade-in-up">
+            <Card>
               <CardContent className="pt-4 space-y-3">
                 <div className="flex items-center gap-2">
-                  <div className="w-8 h-8 rounded-full bg-gradient-to-br from-pink-500 to-rose-500 flex items-center justify-center text-white text-xs font-bold">
+                  <div className="w-8 h-8 rounded-full bg-secondary text-secondary-foreground flex items-center justify-center text-xs font-semibold" aria-hidden="true">
                     {displayName[0]?.toUpperCase() || '?'}
                   </div>
                   <div>
-                    <p className="text-xs font-semibold">{displayName}</p>
-                    <p className="text-[9px] text-muted-foreground">Posting as</p>
+                    <p className="text-xs text-muted-foreground">Posting as</p>
+                    <p className="text-sm font-semibold">{displayName}</p>
                   </div>
                 </div>
-                <textarea
+                <Textarea
                   value={newPost}
                   onChange={e => setNewPost(e.target.value)}
                   placeholder="Share your experience, tip, or question..."
-                  className="w-full p-3 rounded-xl border bg-transparent text-sm resize-none focus:outline-none focus:ring-2 focus:ring-primary/50"
+                  aria-label="Post text"
+                  maxLength={5000}
+                  className="resize-none"
                   rows={3}
                 />
-                <div className="flex flex-wrap gap-1.5">
-                  {TAGS.filter(t => t !== 'all').map(tag => (
-                    <button
-                      key={tag}
-                      onClick={() => setNewTags(prev => prev.includes(tag) ? prev.filter(t => t !== tag) : [...prev, tag])}
-                      className={`text-[10px] px-2.5 py-1 rounded-full border transition-all
-                        ${newTags.includes(tag) ? TAG_COLORS[tag] + ' border-current font-semibold' : 'text-muted-foreground hover:bg-muted'}
-                      `}
-                    >
-                      #{tag.replace('_', ' ')}
-                    </button>
-                  ))}
+                <div className="flex flex-wrap gap-1.5" role="group" aria-label="Tags">
+                  {TAGS.filter(t => t !== 'all').map(tag => {
+                    const selected = newTags.includes(tag);
+                    return (
+                      <button
+                        type="button"
+                        key={tag}
+                        aria-pressed={selected}
+                        onClick={() => setNewTags(prev => prev.includes(tag) ? prev.filter(t => t !== tag) : [...prev, tag])}
+                        className={`text-sm min-h-[36px] px-3 rounded-full border transition-colors
+                          ${selected ? 'bg-secondary text-secondary-foreground border-primary/30 font-semibold' : 'border-border text-muted-foreground hover:bg-muted'}
+                        `}
+                      >
+                        #{tag.replace('_', ' ')}
+                      </button>
+                    );
+                  })}
                 </div>
+                {postError && <p role="alert" className="text-sm text-destructive">{postError}</p>}
                 <div className="flex justify-end">
                   <Button size="sm" onClick={handlePost} disabled={posting || !newPost.trim()}>
                     {posting ? 'Posting...' : 'Post'}
@@ -169,23 +244,32 @@ export default function Community() {
             </Card>
           )}
 
-          {/* Tag Filters */}
-          <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+          {/* Tag filters */}
+          <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none" role="group" aria-label="Filter by tag">
             {TAGS.map(tag => (
               <button
+                type="button"
                 key={tag}
+                aria-pressed={activeTag === tag}
                 onClick={() => setActiveTag(tag)}
-                className={`text-xs px-3 py-1.5 rounded-full whitespace-nowrap transition-all
+                className={`text-sm min-h-[40px] px-3.5 rounded-full whitespace-nowrap transition-colors
                   ${activeTag === tag
-                    ? 'bg-gradient-to-r from-pink-500 to-rose-500 text-white font-semibold shadow-sm'
-                    : 'bg-muted text-muted-foreground hover:bg-muted/80'
+                    ? 'bg-primary text-primary-foreground font-semibold'
+                    : 'bg-muted text-muted-foreground hover:text-foreground'
                   }
                 `}
               >
-                {tag === 'all' ? '🌐 All' : `#${tag.replace('_', ' ')}`}
+                {tag === 'all' ? 'All' : `#${tag.replace('_', ' ')}`}
               </button>
             ))}
           </div>
+
+          {actionError && (
+            <div role="alert" className="flex items-start justify-between gap-3 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+              <span>{actionError}</span>
+              <button type="button" onClick={() => setActionError('')} className="shrink-0 text-xs underline">Dismiss</button>
+            </div>
+          )}
 
           {/* Posts */}
           {loading ? (
@@ -194,56 +278,118 @@ export default function Community() {
                 <div key={i} className="h-28 skeleton-shimmer rounded-xl" />
               ))}
             </div>
+          ) : loadError && posts.length === 0 ? (
+            <Card>
+              <CardContent className="py-12 text-center space-y-3">
+                <p role="alert" className="text-sm text-destructive">{loadError}</p>
+                <Button size="sm" variant="outline" onClick={() => fetchPosts(activeTag, 1)}>Try again</Button>
+              </CardContent>
+            </Card>
           ) : posts.length === 0 ? (
-            <Card className="glass-card">
+            <Card>
               <CardContent className="py-12 text-center">
-                <MessageSquare className="h-10 w-10 text-muted-foreground/30 mx-auto mb-3" />
-                <p className="text-sm text-muted-foreground">No posts yet. Be the first to share!</p>
+                <MessageSquare className="h-10 w-10 text-muted-foreground/40 mx-auto mb-3" aria-hidden="true" />
+                <p className="text-sm text-muted-foreground">
+                  {activeTag === 'all'
+                    ? 'No posts yet. Be the first to share.'
+                    : `No posts tagged #${activeTag.replace('_', ' ')} yet.`}
+                </p>
               </CardContent>
             </Card>
           ) : (
-            <div className="space-y-3 stagger-in">
-              {posts.map(post => (
-                <Card key={post.id} className="glass-card-hover">
-                  <CardContent className="pt-4 pb-3">
-                    <div className="flex items-start gap-3">
-                      <div className="w-8 h-8 rounded-full bg-gradient-to-br from-pink-400 to-rose-400 flex items-center justify-center text-white text-xs font-bold flex-shrink-0">
-                        {(post.display_name || 'A')[0].toUpperCase()}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2 mb-1">
-                          <span className="text-sm font-semibold">{post.display_name || 'Anonymous'}</span>
-                          <span className="text-[10px] text-muted-foreground">{timeAgo(post.created_at)}</span>
+            <div className="space-y-3">
+              {posts.map(post => {
+                const liked = (post.liked_by || []).includes(user?.id);
+                return (
+                  <Card key={post.id} id={`post-${post.id}`} className={sharedPostId === post.id ? 'ring-2 ring-primary/40' : undefined}>
+                    <CardContent className="pt-4 pb-3">
+                      <div className="flex items-start gap-3">
+                        <div className="w-8 h-8 rounded-full bg-secondary text-secondary-foreground flex items-center justify-center text-xs font-semibold flex-shrink-0" aria-hidden="true">
+                          {(post.display_name || 'A')[0].toUpperCase()}
                         </div>
-                        <p className="text-sm leading-relaxed mb-2">{post.content}</p>
-                        {post.tags?.length > 0 && (
-                          <div className="flex flex-wrap gap-1 mb-2">
-                            {post.tags.map(tag => (
-                              <span key={tag} className={`text-[9px] px-2 py-0.5 rounded-full ${TAG_COLORS[tag] || 'bg-muted text-muted-foreground'}`}>
-                                #{tag.replace('_', ' ')}
-                              </span>
-                            ))}
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-2 mb-1">
+                            <span className="text-sm font-semibold">{post.display_name || 'Anonymous'}</span>
+                            <span className="text-xs text-muted-foreground">{timeAgo(post.created_at)}</span>
                           </div>
-                        )}
-                        <div className="flex items-center gap-3">
-                          <button onClick={() => handleLike(post.id)} className={`flex items-center gap-1 text-xs transition-colors group ${(post.liked_by || []).includes(user?.id) ? 'text-pink-500' : 'text-muted-foreground hover:text-pink-500'}`}>
-                            <Heart className={`h-3.5 w-3.5 transition-all ${(post.liked_by || []).includes(user?.id) ? 'fill-pink-500 text-pink-500' : 'group-hover:fill-pink-500'}`} />
-                            {post.likes || 0}
-                          </button>
-                          <button onClick={() => copyToClipboard(post.id)} className={`flex items-center gap-1 text-xs transition-colors ${copiedId === post.id ? 'text-emerald-500' : 'text-muted-foreground hover:text-pink-500'}`}>
-                            {copiedId === post.id ? <><Check className="h-3 w-3" /> Copied!</> : <><Share2 className="h-3 w-3" /> Share</>}
-                          </button>
-                          {post.user_id === user?.id && (
-                            <button onClick={() => handleDelete(post.id)} className="flex items-center gap-1 text-xs text-muted-foreground hover:text-destructive transition-colors">
-                              <Trash2 className="h-3 w-3" /> Delete
-                            </button>
+                          <p className="text-sm leading-relaxed mb-2">{post.content}</p>
+                          {post.tags?.length > 0 && (
+                            <div className="flex flex-wrap gap-1 mb-2">
+                              {post.tags.map(tag => (
+                                <span key={tag} className="text-xs px-2 py-0.5 rounded-md bg-muted text-muted-foreground">
+                                  #{tag.replace('_', ' ')}
+                                </span>
+                              ))}
+                            </div>
                           )}
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => handleLike(post.id)}
+                              disabled={likingIds.has(post.id)}
+                              aria-pressed={liked}
+                              aria-label={`${liked ? 'Unlike' : 'Like'} post, ${post.likes || 0} likes`}
+                              className={`flex items-center gap-1.5 min-h-[40px] -my-2 px-1 text-sm transition-colors ${liked ? 'text-primary font-semibold' : 'text-muted-foreground hover:text-primary'}`}
+                            >
+                              <Heart className={`h-3.5 w-3.5 ${liked ? 'fill-primary text-primary' : ''}`} aria-hidden="true" />
+                              <span className="tabular">{post.likes || 0}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(post.id)}
+                              className={`flex items-center gap-1.5 min-h-[40px] -my-2 px-1 text-sm transition-colors ${copiedId === post.id ? 'text-success' : 'text-muted-foreground hover:text-primary'}`}
+                            >
+                              {copiedId === post.id
+                                ? <><Check className="h-3 w-3" aria-hidden="true" /> Link copied</>
+                                : <><Share2 className="h-3 w-3" aria-hidden="true" /> Share</>}
+                            </button>
+                            {post.user_id === user?.id && (
+                              confirmDeleteId === post.id ? (
+                                // Two-step delete so a stray click can't remove a post
+                                <span className="flex items-center gap-2 text-xs" role="group" aria-label="Confirm delete">
+                                  <span className="text-muted-foreground">Delete this post?</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDelete(post.id)}
+                                    disabled={deletingId === post.id}
+                                    className="font-semibold text-destructive hover:underline disabled:opacity-50"
+                                  >
+                                    {deletingId === post.id ? 'Deleting...' : 'Yes, delete'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    disabled={deletingId === post.id}
+                                    className="text-muted-foreground hover:text-foreground"
+                                  >
+                                    Cancel
+                                  </button>
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(post.id)}
+                                  className="flex items-center gap-1 text-xs text-muted-foreground hover:text-destructive transition-colors"
+                                >
+                                  <Trash2 className="h-3 w-3" aria-hidden="true" /> Delete
+                                </button>
+                              )
+                            )}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  </CardContent>
-                </Card>
-              ))}
+                    </CardContent>
+                  </Card>
+                );
+              })}
+              {loadError && <p role="alert" className="text-sm text-destructive text-center">{loadError}</p>}
+              {hasMore && (
+                <div className="flex justify-center pt-1">
+                  <Button variant="outline" size="sm" onClick={() => fetchPosts(activeTag, page + 1)} disabled={loadingMore}>
+                    {loadingMore ? 'Loading...' : 'Load more posts'}
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </div>

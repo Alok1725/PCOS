@@ -41,3 +41,9 @@ client/dist/
 server/node_modules/
 server/.env
 server/dist/
+
+# Build / dev-server output logs
+*.log
+*build_output*.txt
+*vite_out*.txt
+*vite_build_output*.txt

@@ -2,9 +2,35 @@ import express from 'express';
 import { getChatCompletion } from '../services/aiProvider.js';
 import { supabase } from '../utils/db.js';
 import dotenv from 'dotenv';
+import { sendServerError, badRequest } from '../utils/errors.js';
+import { ensureSelfParam } from '../middleware/auth.js';
 dotenv.config();
 
 const router = express.Router();
+router.param('userId', ensureSelfParam);
+
+const MAX_MESSAGE = 2000;        // characters in the new message
+const MAX_HISTORY = 20;          // previous messages sent to the AI
+const MAX_HISTORY_ITEM = 2000;   // characters per previous message
+const MAX_HISTORY_TOTAL = 16000; // characters of history overall
+
+// Keeps only well-formed user/assistant turns, newest last, within the size budget
+function cleanHistory(history) {
+  if (!Array.isArray(history)) return [];
+  const out = [];
+  let total = 0;
+  for (const msg of history.slice(-MAX_HISTORY).reverse()) {
+    if (!msg || typeof msg.content !== 'string' || !msg.content.trim()) continue;
+    const content = msg.content.slice(0, MAX_HISTORY_ITEM);
+    if (total + content.length > MAX_HISTORY_TOTAL) break;
+    total += content.length;
+    out.push({ role: msg.role === 'user' ? 'user' : 'assistant', content });
+  }
+  return out.reverse();
+}
+
+// Single-line, bounded text for the system prompt
+const promptSafe = (v, max) => (typeof v === 'string' ? v.replace(/[\r\n"`]+/g, ' ').trim().slice(0, max) : '');
 
 router.get('/history/:userId', async (req, res) => {
   try {
@@ -24,23 +50,33 @@ router.get('/history/:userId', async (req, res) => {
 
 router.delete('/history/:userId', async (req, res) => {
   try {
-    await supabase.from('chat_history').delete().eq('user_id', req.user.id);
+    const { error } = await supabase.from('chat_history').delete().eq('user_id', req.user.id);
+    if (error) throw error;
     res.json({ success: true });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    sendServerError(res, e, 'Chat', 'Failed to clear chat history. Please try again.');
   }
 });
 
 router.post('/', async (req, res) => {
   try {
-    const { message, pageContext, chatHistory, userName } = req.body;
+    const { message: rawMessage, chatHistory } = req.body;
     const userId = req.user.id;
 
-    if (!message) {
-      return res.status(400).json({ error: 'Message is required' });
+    if (typeof rawMessage !== 'string' || !rawMessage.trim()) {
+      return badRequest(res, 'Message is required');
     }
+    if (rawMessage.length > MAX_MESSAGE) {
+      return badRequest(res, `Message must be at most ${MAX_MESSAGE} characters`);
+    }
+    const message = rawMessage.trim();
+    const userName = promptSafe(req.body.userName, 80);
+    // pageContext is multi-line by design (page name, user name, flags); just bound it
+    const pageContext = typeof req.body.pageContext === 'string' ? req.body.pageContext.slice(0, 500) : '';
+    const history = cleanHistory(chatHistory);
 
-    console.log(`[Chat] User${userName ? ` (${userName})` : ''}: "${message.substring(0, 80)}..."`);
+    // Never log message content: it is personal health information
+    console.log(`[Chat] message length ${message.length}, history ${history.length}`);
 
     const nameInstruction = userName
       ? `The user's name is "${userName}". Address them by their first name occasionally to be warm and personal (e.g., "Hey ${userName.split(' ')[0]}!"). Don't overuse it — just naturally, like a friend would.`
@@ -75,15 +111,7 @@ IMPORTANT RULES:
     ];
 
     // Add chat history (last 20 messages for context — increased for memory)
-    if (chatHistory && Array.isArray(chatHistory)) {
-      const recentHistory = chatHistory.slice(-20);
-      recentHistory.forEach(msg => {
-        messages.push({
-          role: msg.role === 'user' ? 'user' : 'assistant',
-          content: msg.content
-        });
-      });
-    }
+    messages.push(...history);
 
     // Add current message
     messages.push({ role: 'user', content: message });
@@ -95,15 +123,16 @@ IMPORTANT RULES:
     });
 
     const reply = completionResult.text || "I'm sorry, I couldn't generate a response.";
-    console.log(`[Chat] AI (${completionResult.provider}/${completionResult.model}) reply: "${reply.substring(0, 80)}..."`);
+    console.log(`[Chat] AI (${completionResult.provider}/${completionResult.model}) reply length ${reply.length}`);
 
     // Save to chat history if userId provided
     if (userId) {
       try {
-        await supabase.from('chat_history').insert([
+        const { error: saveError } = await supabase.from('chat_history').insert([
           { user_id: userId, role: 'user', content: message },
           { user_id: userId, role: 'assistant', content: reply },
         ]);
+        if (saveError) console.error('[Chat] History save error:', saveError.message);
       } catch (err) {
         console.error('[Chat] History save error:', err.message);
       }
@@ -112,8 +141,7 @@ IMPORTANT RULES:
     res.status(200).json({ reply });
 
   } catch (error) {
-    console.error('[Chat] Error:', error.message);
-    res.status(500).json({ error: `Chat error: ${error.message}` });
+    sendServerError(res, error, 'Chat', 'The assistant is unavailable right now. Please try again.');
   }
 });
 

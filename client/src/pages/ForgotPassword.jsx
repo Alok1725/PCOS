@@ -1,88 +1,99 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { authErrorMessage, validateEmail, EMAIL_MAX } from '../lib/authErrors';
 import { Link } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Label } from '../components/ui/label';
-import { HeartPulse, ArrowLeft } from 'lucide-react';
+import { ArrowLeft } from 'lucide-react';
+import { AuthLayout } from './Auth';
+
+function BackToLogin() {
+  return (
+    <Link
+      to="/login"
+      className="inline-flex items-center gap-1.5 rounded-sm font-medium text-primary underline-offset-4 hover:underline"
+    >
+      <ArrowLeft className="h-4 w-4" aria-hidden="true" /> Back to log in
+    </Link>
+  );
+}
 
 export default function ForgotPassword() {
   const [email, setEmail] = useState('');
   const [loading, setLoading] = useState(false);
   const [sent, setSent] = useState(false);
   const [error, setError] = useState(null);
+  const submittingRef = useRef(false);
+  const cleanEmail = email.trim();
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submittingRef.current) return;
+    const problem = validateEmail(cleanEmail);
+    if (problem) { setError(problem); return; }
+
+    submittingRef.current = true;
     setLoading(true);
     setError(null);
-
-    const { error } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: `${window.location.origin}/reset-password`,
-    });
-
-    setLoading(false);
-    if (error) {
-      setError(error.message);
-    } else {
-      setSent(true);
+    try {
+      const { error: err } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+        redirectTo: `${window.location.origin}/reset-password`,
+      });
+      if (err) setError(authErrorMessage(err, 'reset-request'));
+      else setSent(true);
+    } catch (err) {
+      setError(authErrorMessage(err, 'reset-request'));
+    } finally {
+      submittingRef.current = false;
+      setLoading(false);
     }
   };
 
+  if (sent) {
+    return (
+      <AuthLayout
+        title="Check your email"
+        // Supabase doesn't say whether the address has an account, and neither do we.
+        description={<>If there's an account for <span className="break-all font-medium text-foreground">{cleanEmail}</span>, we've sent it a link to set a new password.</>}
+        footer={<BackToLogin />}
+      >
+        <p className="text-sm text-muted-foreground">If you can't find it, check your spam folder.</p>
+      </AuthLayout>
+    );
+  }
+
   return (
-    <div className="min-h-screen flex items-center justify-center bg-secondary/30 p-4">
-      <Card className="w-full max-w-md shadow-lg border-none">
-        <CardHeader className="space-y-4 items-center text-center">
-          <Link to="/" className="flex items-center gap-2 mb-2">
-            <HeartPulse className="h-8 w-8 text-primary" />
-            <span className="text-2xl font-bold text-primary">CycleSync</span>
-          </Link>
-          <CardTitle className="text-2xl">Reset Password</CardTitle>
-          <CardDescription>
-            {sent
-              ? 'Check your inbox for the reset link.'
-              : "Enter your email and we'll send you a reset link."}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {sent ? (
-            <div className="space-y-4 text-center">
-              <p className="text-sm text-muted-foreground">
-                We sent a password reset link to <strong>{email}</strong>. Check your spam folder if you don't see it.
-              </p>
-              <Link to="/login">
-                <Button variant="outline" className="w-full gap-2">
-                  <ArrowLeft className="h-4 w-4" /> Back to Login
-                </Button>
-              </Link>
-            </div>
-          ) : (
-            <form onSubmit={handleSubmit} className="space-y-4">
-              <div className="space-y-2">
-                <Label htmlFor="email">Email</Label>
-                <Input
-                  id="email"
-                  type="email"
-                  placeholder="you@example.com"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  required
-                />
-              </div>
-              {error && <p className="text-sm text-destructive font-medium">{error}</p>}
-              <Button type="submit" className="w-full" disabled={loading}>
-                {loading ? 'Sending...' : 'Send Reset Link'}
-              </Button>
-              <div className="text-center text-sm">
-                <Link to="/login" className="text-primary font-semibold hover:underline flex items-center justify-center gap-1">
-                  <ArrowLeft className="h-3 w-3" /> Back to Login
-                </Link>
-              </div>
-            </form>
-          )}
-        </CardContent>
-      </Card>
-    </div>
+    <AuthLayout
+      title="Reset your password"
+      description="Enter the email you signed up with and we'll send you a link to set a new password."
+      footer={<BackToLogin />}
+    >
+      <form onSubmit={handleSubmit} noValidate className="space-y-5">
+        <div className="space-y-2">
+          <Label htmlFor="email">Email</Label>
+          <Input
+            id="email"
+            type="email"
+            autoComplete="email"
+            placeholder="you@example.com"
+            maxLength={EMAIL_MAX}
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            aria-invalid={!!error || undefined}
+            aria-describedby={error ? 'forgot-error' : undefined}
+            required
+          />
+        </div>
+        {error && (
+          <p id="forgot-error" role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+            {error}
+          </p>
+        )}
+        <Button type="submit" className="w-full" disabled={loading} aria-busy={loading || undefined}>
+          {loading ? 'Sending…' : 'Send reset link'}
+        </Button>
+      </form>
+    </AuthLayout>
   );
 }

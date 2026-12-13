@@ -4,10 +4,18 @@ const router = express.Router();
 // In-memory cache: query → { videoId, ts }
 const cache = new Map();
 const CACHE_TTL = 60 * 60 * 1000; // 1 hour
+const CACHE_MAX = 500;            // entries; oldest are evicted first
+const MAX_QUERY = 100;            // characters
+
+function cacheSet(key, value) {
+  if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value);
+  cache.set(key, value);
+}
 
 router.get('/', async (req, res) => {
-  const exercise = (req.query.q || '').trim();
+  const exercise = typeof req.query.q === 'string' ? req.query.q.trim() : '';
   if (!exercise) return res.status(400).json({ error: 'Missing query' });
+  if (exercise.length > MAX_QUERY) return res.status(400).json({ error: `Query must be at most ${MAX_QUERY} characters` });
 
   const searchTerm = `${exercise} exercise tutorial for women beginners`;
   const cacheKey = searchTerm.toLowerCase();
@@ -16,7 +24,6 @@ router.get('/', async (req, res) => {
   if (cache.has(cacheKey)) {
     const { videoId, ts } = cache.get(cacheKey);
     if (Date.now() - ts < CACHE_TTL) {
-      console.log(`[ExerciseVideo] Cache hit for: ${exercise}`);
       return res.json({ videoId });
     }
   }
@@ -30,6 +37,7 @@ router.get('/', async (req, res) => {
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
           'Accept-Language': 'en-US,en;q=0.9',
         },
+        signal: AbortSignal.timeout(10000),
       }
     );
 
@@ -57,7 +65,7 @@ router.get('/', async (req, res) => {
     }
 
     console.log(`[ExerciseVideo] Found videoId: ${videoId} for: ${exercise}`);
-    cache.set(cacheKey, { videoId, ts: Date.now() });
+    cacheSet(cacheKey, { videoId, ts: Date.now() });
     res.json({ videoId });
 
   } catch (err) {

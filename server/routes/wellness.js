@@ -1,18 +1,36 @@
 import express from 'express';
 import { getChatCompletion } from '../services/aiProvider.js';
+import { sendServerError } from '../utils/errors.js';
+import { clip, numOrNull, riskLevelOrUnknown } from '../utils/validate.js';
 
 const router = express.Router();
 
 router.post('/', async (req, res) => {
   try {
-    const { riskLevel, riskScore, parsedValues, aiSummary, profile, dietaryPreference } = req.body;
+    const { dietaryPreference } = req.body;
+    // Everything below only becomes prompt context: coerce to bounded, typed values
+    const riskLevel = riskLevelOrUnknown(req.body.riskLevel);
+    const score = numOrNull(req.body.riskScore);
+    const riskScore = score !== null && score >= 0 && score <= 100 ? score : 'N/A';
+    const aiSummary = clip(req.body.aiSummary, 2000).replace(/[\r\n`]+/g, ' ');
+    const pv = req.body.parsedValues && typeof req.body.parsedValues === 'object' ? req.body.parsedValues : {};
+    const parsedValues = Object.fromEntries(
+      ['lh', 'fsh', 'lh_fsh_ratio', 'amh', 'testosterone', 'fasting_insulin'].map(k => [k, numOrNull(pv[k])])
+    );
+    const rawProfile = req.body.profile && typeof req.body.profile === 'object' ? req.body.profile : {};
+    const inRange = (v, min, max) => { const n = numOrNull(v); return n !== null && n >= min && n <= max ? n : null; };
+    const profile = {
+      age: inRange(rawProfile.age, 1, 120),
+      weight_kg: inRange(rawProfile.weight_kg, 20, 400),
+      height_cm: inRange(rawProfile.height_cm, 50, 260),
+    };
 
     // Dietary preference rules to inject into the AI prompt
     const dietaryRule = dietaryPreference === 'nonveg'
       ? 'DIETARY RESTRICTION: Meals MAY include lean meats (chicken, fish, eggs). Avoid red meat and pork. Prefer grilled or baked over fried. Still include plenty of vegetables and whole grains.'
       : 'DIETARY RESTRICTION: ALL meals MUST be 100% vegetarian. NO meat, poultry, fish, seafood, or eggs of any kind. Use paneer, tofu, lentils, dal, legumes, dairy, nuts, seeds, and plant-based proteins exclusively.';
 
-    console.log('[Wellness] Generating personalized plan for risk_level:', riskLevel);
+    console.log('[Wellness] Generating personalized plan');
 
     // Build patient context from actual data
     let bmi = 'N/A';
@@ -102,15 +120,23 @@ RULES:
     const text = completion.text || '{}';
     console.log(`[Wellness] AI (${completion.provider}/${completion.model}) response length:`, text.length);
 
-    const cleanJson = text.replace(/```json\n?|\n?```/g, '').trim();
-    const plan = JSON.parse(cleanJson);
+    let plan;
+    try {
+      plan = JSON.parse(text.replace(/```json\n?|\n?```/g, '').trim());
+    } catch {
+      plan = null;
+    }
+    // The client renders plan.diet and plan.exercise: anything else is unusable
+    if (!plan || typeof plan !== 'object' || Array.isArray(plan) || !plan.diet || typeof plan.diet !== 'object' || !plan.exercise || typeof plan.exercise !== 'object') {
+      console.error('[Wellness] AI returned an unusable plan (length', text.length, ')');
+      return res.status(502).json({ error: 'The AI returned an incomplete plan. Please try again.' });
+    }
     console.log('[Wellness] Plan generated — diet days:', plan.diet?.meals?.length, ', exercise sections:', plan.exercise?.sections?.length);
 
     res.status(200).json(plan);
 
   } catch (error) {
-    console.error('[Wellness] Error:', error.message);
-    res.status(500).json({ error: `Failed to generate wellness plan: ${error.message}` });
+    sendServerError(res, error, 'Wellness', 'Failed to generate wellness plan. Please try again.');
   }
 });
 

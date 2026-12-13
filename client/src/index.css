@@ -2,52 +2,82 @@
 @tailwind components;
 @tailwind utilities;
 
-@import url("https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap");
+/*
+  CycleSync theme
+  Blue      #2056C5  brand, primary actions
+  Ink       #171E2B  text
+  Page      #F6F8FB  background (cool blue-white; white cards sit on it)
+  Sage      #3F6B52  values in normal range
+  Amber     #9A6212  values worth a closer look
+  Fonts: Literata (headings), Figtree (body) — loaded in index.html
 
+  Primary has two roles:
+    --primary       fills: buttons, selected days, bars. --primary-foreground sits on it.
+    --primary-text  brand-colored text, icons, strokes and outlines.
+  In light mode both are the same blue. In dark mode the fill stays a strong
+  blue with white text, and the text role lifts to a lighter blue.
+
+  Dark surfaces are plum-tinted, in three steps:
+    background (page) < card < popover (menus, dialogs, chat, notifications)
+*/
 @layer base {
   :root {
-    --background: 0 0% 100%;
-    --foreground: 0 0% 18%;
+    --background: 214 36% 97.5%;
+    --foreground: 220 30% 13%;
     --card: 0 0% 100%;
-    --card-foreground: 0 0% 18%;
+    --card-foreground: 220 30% 13%;
     --popover: 0 0% 100%;
-    --popover-foreground: 0 0% 18%;
-    --primary: 349 71% 68%;
+    --popover-foreground: 220 30% 13%;
+    --primary: 221 72% 45%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 350 71% 91%;
-    --secondary-foreground: 0 0% 18%;
-    --muted: 0 0% 96%;
-    --muted-foreground: 0 0% 45%;
-    --accent: 286 40% 40%;
-    --accent-foreground: 0 0% 100%;
-    --destructive: 0 84% 60%;
+    --primary-text: 221 72% 45%;
+    --secondary: 214 70% 94.5%;
+    --secondary-foreground: 221 70% 36%;
+    --muted: 214 30% 94.5%;
+    --muted-foreground: 218 12% 39%;
+    --accent: 214 65% 94.5%;
+    --accent-foreground: 221 70% 36%;
+    --success: 146 26% 33%;
+    --success-foreground: 0 0% 100%;
+    --warning: 35 79% 32%;
+    --warning-foreground: 0 0% 100%;
+    --destructive: 4 76% 40%;
     --destructive-foreground: 0 0% 100%;
-    --border: 0 0% 90%;
-    --input: 0 0% 90%;
-    --ring: 349 71% 68%;
+    --border: 216 24% 89%;
+    --input: 216 11% 56%;
+    --ring: 221 72% 45%;
+    --shadow-color: 220 30% 13%;
     --radius: 0.5rem;
+    color-scheme: light;
   }
 
   .dark {
-    --background: 240 10% 6%;
-    --foreground: 0 0% 95%;
-    --card: 240 10% 9%;
-    --card-foreground: 0 0% 95%;
-    --popover: 240 10% 9%;
-    --popover-foreground: 0 0% 95%;
-    --primary: 349 71% 68%;
+    --background: 240 6% 6%;
+    --foreground: 240 5% 93%;
+    --card: 240 6% 10%;
+    --card-foreground: 240 5% 93%;
+    --popover: 240 5% 13%;
+    --popover-foreground: 240 5% 93%;
+    --primary: 217 85% 52%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 350 30% 16%;
-    --secondary-foreground: 0 0% 95%;
-    --muted: 240 6% 14%;
-    --muted-foreground: 0 0% 55%;
-    --accent: 286 40% 50%;
-    --accent-foreground: 0 0% 100%;
-    --destructive: 0 62% 30%;
-    --destructive-foreground: 0 0% 98%;
-    --border: 240 6% 18%;
-    --input: 240 6% 18%;
-    --ring: 349 71% 68%;
+    --primary-text: 213 94% 70%;
+    --secondary: 240 4% 16%;
+    --secondary-foreground: 240 5% 93%;
+    --muted: 240 4% 15%;
+    --muted-foreground: 240 5% 65%;
+    --accent: 240 4% 17%;
+    --accent-foreground: 240 5% 93%;
+    --success: 142 50% 60%;
+    --success-foreground: 240 6% 8%;
+    --warning: 38 80% 62%;
+    --warning-foreground: 240 6% 8%;
+    --destructive: 0 75% 70%;
+    --destructive-foreground: 240 6% 8%;
+    --border: 240 4% 18%;
+    --input: 240 4% 42%;
+    --ring: 213 94% 70%;
+    --shadow-color: 240 10% 2%;
+    color-scheme: dark;
   }
 }
 
@@ -56,45 +86,62 @@
     @apply border-border;
   }
   body {
-    @apply bg-background text-foreground;
-    font-family:
-      "Inter",
-      system-ui,
-      -apple-system,
-      sans-serif;
+    @apply bg-background text-foreground font-sans antialiased;
+    font-feature-settings: "tnum" 0;
+  }
+  h1, h2, h3 {
+    text-wrap: balance;
+  }
+  :focus-visible {
+    outline: 2px solid hsl(var(--ring));
+    outline-offset: 2px;
+  }
+  /* Native controls (date pickers, selects, scrollbars) follow the theme */
+  input, select, textarea {
+    color-scheme: inherit;
+  }
+  ::selection {
+    background: hsl(var(--primary-text) / 0.25);
   }
 }
 
-/* ═══════════════════════════════════════════════════════
-   GLASSMORPHISM UTILITIES
-   ═══════════════════════════════════════════════════════ */
+/* Switching themes: pause transitions for a frame so everything changes at once */
+.theme-switching,
+.theme-switching *,
+.theme-switching *::before,
+.theme-switching *::after {
+  transition: none !important;
+}
+
+/* Surfaces. The old glass/blur look is retired: these names stay so existing
+   pages keep working, but they now render as plain bordered surfaces. */
 @layer components {
   .glass-card {
-    @apply bg-white/70 dark:bg-white/5 backdrop-blur-xl border border-white/20 dark:border-white/10 shadow-lg;
+    @apply bg-card border border-border;
   }
   .glass-card-hover {
-    @apply glass-card transition-all duration-300 hover:bg-white/80 dark:hover:bg-white/10 hover:shadow-xl hover:-translate-y-0.5;
+    @apply glass-card transition-colors hover:border-primary/40;
   }
   .glass-sidebar {
-    @apply bg-background border-r border-border backdrop-blur-xl;
+    @apply bg-card border-r border-border;
+  }
+  /* Menus, dialogs and panels that sit above cards. In dark mode the lighter
+     popover surface does the work a shadow does in light mode. */
+  .surface-raised {
+    @apply bg-popover text-popover-foreground border border-border shadow-raised;
+  }
+  .font-display {
+    @apply font-serif;
+    font-optical-sizing: auto;
+  }
+  .tabular {
+    font-variant-numeric: tabular-nums;
   }
 }
 
-/* ═══════════════════════════════════════════════════════
-   GRADIENT MESH BACKGROUNDS
-   ═══════════════════════════════════════════════════════ */
+/* Kept for compatibility; no longer a decorative gradient. */
 .gradient-mesh-bg {
-  background:
-    radial-gradient(at 20% 20%, rgba(236, 72, 153, 0.08) 0px, transparent 50%),
-    radial-gradient(at 80% 20%, rgba(139, 92, 246, 0.06) 0px, transparent 50%),
-    radial-gradient(at 40% 80%, rgba(59, 130, 246, 0.05) 0px, transparent 50%),
-    radial-gradient(at 80% 80%, rgba(236, 72, 153, 0.04) 0px, transparent 50%);
-}
-.dark .gradient-mesh-bg {
-  background:
-    radial-gradient(at 20% 20%, rgba(236, 72, 153, 0.12) 0px, transparent 50%),
-    radial-gradient(at 80% 20%, rgba(139, 92, 246, 0.1) 0px, transparent 50%),
-    radial-gradient(at 40% 80%, rgba(59, 130, 246, 0.08) 0px, transparent 50%);
+  background: hsl(var(--background));
 }
 
 /* ═══════════════════════════════════════════════════════
@@ -151,15 +198,15 @@
 @keyframes pulse-ring {
   0% {
     transform: scale(0.95);
-    box-shadow: 0 0 0 0 rgba(236, 72, 153, 0.4);
+    box-shadow: 0 0 0 0 hsl(var(--primary) / 0.35);
   }
   70% {
     transform: scale(1);
-    box-shadow: 0 0 0 10px rgba(236, 72, 153, 0);
+    box-shadow: 0 0 0 10px hsl(var(--primary) / 0);
   }
   100% {
     transform: scale(0.95);
-    box-shadow: 0 0 0 0 rgba(236, 72, 153, 0);
+    box-shadow: 0 0 0 0 hsl(var(--primary) / 0);
   }
 }
 @keyframes float {
@@ -204,10 +251,10 @@
 @keyframes chatPulse {
   0%,
   100% {
-    box-shadow: 0 4px 12px rgba(236, 72, 153, 0.3);
+    box-shadow: 0 2px 8px hsl(var(--primary) / 0.25);
   }
   50% {
-    box-shadow: 0 4px 24px rgba(236, 72, 153, 0.6);
+    box-shadow: 0 2px 16px hsl(var(--primary) / 0.45);
   }
 }
 @keyframes spin-slow {
@@ -280,18 +327,12 @@
   animation-delay: 480ms;
 }
 
-/* Card hover lift */
+/* Card hover: a border change only, no lift */
 .card-hover {
-  transition:
-    transform 0.3s ease,
-    box-shadow 0.3s ease;
+  transition: border-color 0.2s ease;
 }
 .card-hover:hover {
-  transform: translateY(-4px);
-  box-shadow: 0 12px 40px -12px rgba(0, 0, 0, 0.15);
-}
-.dark .card-hover:hover {
-  box-shadow: 0 12px 40px -12px rgba(0, 0, 0, 0.5);
+  border-color: hsl(var(--primary-text) / 0.45);
 }
 
 /* Smooth scrollbar */
@@ -320,4 +361,16 @@
 }
 .score-ring-fill {
   transition: stroke-dashoffset 1.5s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Respect the system "reduce motion" setting everywhere */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

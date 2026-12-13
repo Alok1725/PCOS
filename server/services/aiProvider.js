@@ -6,8 +6,18 @@ dotenv.config();
 const groqApiKey = process.env.GROQ_API_KEY || '';
 const geminiApiKey = process.env.GEMINI_API_KEY || '';
 
-const groq = groqApiKey ? new Groq({ apiKey: groqApiKey }) : null;
+// Bounded waits: a slow provider must fail over (or fail) instead of hanging the request.
+const AI_TIMEOUT_MS = Number(process.env.AI_TIMEOUT_MS) || 45000;
+const groq = groqApiKey ? new Groq({ apiKey: groqApiKey, timeout: AI_TIMEOUT_MS, maxRetries: 1 }) : null;
 const genAI = geminiApiKey ? new GoogleGenerativeAI(geminiApiKey) : null;
+const GEMINI_REQUEST_OPTIONS = { timeout: AI_TIMEOUT_MS };
+
+// Thrown when every provider failed; routes turn it into a 503 (see utils/errors.js)
+function aiUnavailable(message) {
+  const err = new Error(message);
+  err.code = 'AI_UNAVAILABLE';
+  return err;
+}
 
 // Preferred Groq models in order of priority
 const GROQ_TEXT_MODELS = [
@@ -70,6 +80,9 @@ export async function getChatCompletion({
     for (const gemModel of geminiModels) {
       try {
         console.log(`[AI Provider] Trying Gemini fallback (${gemModel})...`);
+        // Callers may pass the system prompt as a 'system' message (chat route): keep it
+        const systemText = [systemPrompt, ...messages.filter(m => m.role === 'system').map(m => m.content)]
+          .filter(Boolean).join('\n\n');
         const model = genAI.getGenerativeModel({
           model: gemModel,
           generationConfig: {
@@ -77,8 +90,8 @@ export async function getChatCompletion({
             maxOutputTokens: maxTokens,
             ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
           },
-          ...(systemPrompt ? { systemInstruction: systemPrompt } : {}),
-        });
+          ...(systemText ? { systemInstruction: systemText } : {}),
+        }, GEMINI_REQUEST_OPTIONS);
 
         // Format messages for Gemini
         const promptParts = [];
@@ -99,7 +112,7 @@ export async function getChatCompletion({
     }
   }
 
-  throw new Error('No AI provider configured or operational.');
+  throw aiUnavailable('No AI provider configured or operational.');
 }
 
 /**
@@ -163,7 +176,7 @@ export async function getVisionCompletion({
             maxOutputTokens: maxTokens,
             ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
           },
-        });
+        }, GEMINI_REQUEST_OPTIONS);
 
         const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z]+;base64,/, '');
 
@@ -178,12 +191,14 @@ export async function getVisionCompletion({
         ]);
 
         const text = result.response.text();
-        return { text, provider: 'gemini', model: gemModel };
+        if (text) {
+          return { text, provider: 'gemini', model: gemModel };
+        }
       } catch (err) {
         console.warn(`[AI Provider] Gemini (${gemModel}) vision failed:`, err.message);
       }
     }
   }
 
-  throw new Error('No AI provider available for vision processing.');
+  throw aiUnavailable('No AI provider available for vision processing.');
 }

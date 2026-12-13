@@ -1,8 +1,15 @@
 import express from 'express';
 import { supabase } from '../utils/db.js';
 import { analyzeHealthData } from '../services/groqService.js';
+import { isUuid } from '../utils/validate.js';
 
 const router = express.Router();
+
+// Report text sent to the AI is capped (a long PDF must not become a huge, expensive prompt)
+const MAX_REPORT_CHARS = 20000;
+// Placeholders written by the upload route when nothing could be read from the file
+const isUnreadable = (text) =>
+  typeof text !== 'string' || text.trim().length < 20 || /^\[(Extraction failed|Vision analysis unavailable)/.test(text.trim());
 
 router.post('/', async (req, res) => {
   try {
@@ -11,6 +18,11 @@ router.post('/', async (req, res) => {
 
     if (!usgReportId && !bloodReportId) {
       return res.status(400).json({ error: 'At least one report must be provided' });
+    }
+    for (const id of [usgReportId, bloodReportId]) {
+      if (id !== undefined && id !== null && id !== '' && !isUuid(id)) {
+        return res.status(404).json({ error: 'Report not found' });
+      }
     }
 
     // 1. Fetch User Profile
@@ -29,26 +41,50 @@ router.post('/', async (req, res) => {
     let usgReportText = null;
     let bloodReportText = null;
 
-    if (usgReportId) {
-      const { data: usgData } = await supabase
+    // Reports must belong to the logged-in user (service-role client bypasses RLS)
+    const fetchOwnReport = async (reportId) => {
+      const { data, error } = await supabase
         .from('reports')
-        .select('ocr_extracted_text')
-        .eq('id', usgReportId)
-        .single();
-      usgReportText = usgData?.ocr_extracted_text;
+        .select('id, ocr_extracted_text')
+        .eq('id', reportId)
+        .eq('user_id', userId)
+        .maybeSingle();
+      if (error) throw error;
+      return data;
+    };
+
+    if (usgReportId) {
+      const usgData = await fetchOwnReport(usgReportId);
+      if (!usgData) return res.status(404).json({ error: 'Report not found' });
+      usgReportText = usgData.ocr_extracted_text;
     }
 
     if (bloodReportId) {
-      const { data: bloodData } = await supabase
-        .from('reports')
-        .select('ocr_extracted_text')
-        .eq('id', bloodReportId)
-        .single();
-      bloodReportText = bloodData?.ocr_extracted_text;
+      const bloodData = await fetchOwnReport(bloodReportId);
+      if (!bloodData) return res.status(404).json({ error: 'Report not found' });
+      bloodReportText = bloodData.ocr_extracted_text;
     }
 
-    // 3. Call Gemini API
-    const analysisResult = await analyzeHealthData(profile, bloodReportText, usgReportText);
+    // Nothing readable in any of the reports: don't produce an assessment from no data
+    const provided = [usgReportId ? usgReportText : undefined, bloodReportId ? bloodReportText : undefined].filter(t => t !== undefined);
+    if (provided.every(isUnreadable)) {
+      return res.status(422).json({ error: "We couldn't read any text from your report. Please upload a clearer photo or a PDF with selectable text." });
+    }
+    const forPrompt = (t) => (isUnreadable(t) ? null : t.slice(0, MAX_REPORT_CHARS));
+
+    // 3. Call AI provider (result is validated; nothing is saved if it is unusable)
+    let analysisResult;
+    try {
+      analysisResult = await analyzeHealthData(profile, forPrompt(bloodReportText), forPrompt(usgReportText));
+    } catch (aiError) {
+      if (aiError.code === 'AI_UNAVAILABLE') {
+        return res.status(503).json({ error: 'The AI service is unavailable right now. Please try again in a few minutes.' });
+      }
+      if (aiError.code === 'AI_BAD_OUTPUT') {
+        return res.status(502).json({ error: 'The AI returned an unusable result. Please try again.' });
+      }
+      throw aiError;
+    }
 
     // 4. Save Assessment
     const { data: assessment, error: assessmentError } = await supabase
@@ -65,7 +101,7 @@ router.post('/', async (req, res) => {
       .single();
 
     if (assessmentError) {
-      console.error('Assessment insert error:', assessmentError);
+      console.error('Assessment insert error:', assessmentError.code, assessmentError.message);
       return res.status(500).json({ error: 'Failed to save assessment' });
     }
 
@@ -88,19 +124,25 @@ router.post('/', async (req, res) => {
     });
 
     if (recsToInsert.length > 0) {
+      // (titles/descriptions are already type-checked and length-capped by parseAnalysisResult)
       const { error: recsError } = await supabase
         .from('recommendations')
         .insert(recsToInsert);
       
       if (recsError) {
-         console.error('Recommendation insert error:', recsError);
+         console.error('Recommendation insert error:', recsError.code, recsError.message);
         // We can swallow this error and still return the assessment, but let's log it
       }
     }
     
     // Updates report with parsed values
     if(bloodReportId && analysisResult.parsed_values) {
-       await supabase.from('reports').update({parsed_values: analysisResult.parsed_values}).eq('id', bloodReportId);
+       const { error: parsedError } = await supabase
+         .from('reports')
+         .update({ parsed_values: analysisResult.parsed_values })
+         .eq('id', bloodReportId)
+         .eq('user_id', userId);
+       if (parsedError) console.error('Parsed values update error:', parsedError.code, parsedError.message);
     }
     
     // 6. Return Data
@@ -111,8 +153,8 @@ router.post('/', async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Analyze route error:', error);
-    res.status(500).json({ error: error.message || 'Analysis failed' });
+    console.error('Analyze route error:', error?.code, error?.message);
+    res.status(500).json({ error: 'Analysis failed. Please try again.' });
   }
 });
 

@@ -5,14 +5,22 @@ import Sidebar from '../components/layout/Sidebar';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
-import { Calendar, ChevronRight } from 'lucide-react';
+import { Calendar } from 'lucide-react';
 
 import { api } from '../lib/api';
+
+// Display labels for assessment risk levels, matching the dashboard
+const RISK_LABELS = {
+  none: 'No PCOS indicators',
+  at_risk: 'At risk',
+  pcos_positive: 'PCOS indicators found',
+};
 
 export default function History() {
   const { user } = useAuth();
   const [assessments, setAssessments] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
   useEffect(() => {
     const fetchHistory = async () => {
@@ -21,6 +29,7 @@ export default function History() {
         setAssessments(Array.isArray(data) ? data : []);
       } catch (err) {
         console.error('Failed to load history', err);
+        setError("Couldn't load your assessment history. Please refresh to try again.");
       } finally {
         setLoading(false);
       }
@@ -31,8 +40,8 @@ export default function History() {
   const getRiskColor = (level) => {
     switch (level) {
       case 'pcos_positive': return 'destructive';
-      case 'at_risk': return 'secondary';
-      case 'none': return 'default';
+      case 'at_risk': return 'warning';
+      case 'none': return 'success';
       default: return 'outline';
     }
   };
@@ -43,15 +52,15 @@ export default function History() {
       <main className="flex-1 overflow-y-auto w-full p-4 md:p-8 pb-24 md:pb-8">
         <div className="max-w-4xl mx-auto space-y-6">
           <div>
-            <h1 className="text-3xl font-bold tracking-tight">Assessment History</h1>
+            <h1 className="font-display text-3xl font-semibold tracking-tight">Assessment history</h1>
             <p className="text-muted-foreground">View your past AI screening results and track your health journey.</p>
           </div>
 
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
-                 <Calendar className="h-5 w-5 text-primary" />
-                 Past Reports
+                 <Calendar className="h-5 w-5 text-primary" aria-hidden="true" />
+                 Past reports
               </CardTitle>
               <CardDescription>All your historical uploads and assessments</CardDescription>
             </CardHeader>
@@ -60,9 +69,16 @@ export default function History() {
                 <div className="animate-pulse space-y-4">
                   {[1,2,3].map(i => <div key={i} className="h-16 bg-muted rounded-md" />)}
                 </div>
+              ) : error ? (
+                 <div role="alert" className="text-center py-12 text-destructive">
+                   {error}
+                 </div>
               ) : assessments.length === 0 ? (
-                 <div className="text-center py-12 text-muted-foreground">
-                   No assessments found. Upload a report to get started.
+                 <div className="text-center py-12 text-muted-foreground space-y-4">
+                   <p>No assessments yet. Upload a blood test or ultrasound report to get your first screening.</p>
+                   <Button asChild size="sm">
+                     <Link to="/upload">Upload a report</Link>
+                   </Button>
                  </div>
               ) : (
                 <div className="space-y-3">
@@ -78,19 +94,21 @@ export default function History() {
                               year: 'numeric', month: 'long', day: 'numeric'
                             })}
                           </span>
-                          <Badge variant={getRiskColor(assessment.risk_level)} className="text-[10px] uppercase">
-                            {assessment.risk_level.replace('_', ' ')}
+                          <Badge variant={getRiskColor(assessment.risk_level)}>
+                            {RISK_LABELS[assessment.risk_level] || assessment.risk_level?.replace('_', ' ')}
                           </Badge>
                         </div>
-                        <div className="text-xs text-muted-foreground flex gap-2">
-                           {assessment.blood_report && <span>• Blood Report</span>}
-                           {assessment.usg_report && <span>• Ultrasound</span>}
+                        <div className="text-xs text-muted-foreground">
+                           {[assessment.blood_report && 'Blood report', assessment.usg_report && 'Ultrasound'].filter(Boolean).join(', ')}
+                           {typeof assessment.risk_score === 'number' && (
+                             <span className="tabular">{assessment.blood_report || assessment.usg_report ? ' · ' : ''}Score {assessment.risk_score}/100</span>
+                           )}
                         </div>
                       </div>
                       
                       <Button asChild variant="ghost" size="sm">
                         <Link to={`/results/${assessment.id}`}>
-                          View <ChevronRight className="ml-1 h-4 w-4" />
+                          View results
                         </Link>
                       </Button>
                     </div>

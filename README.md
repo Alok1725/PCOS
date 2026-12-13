@@ -1,34 +1,30 @@
 # PCOS Wellness Platform
 
-A comprehensive, full-stack web application designed to help users manage and track their Polycystic Ovary Syndrome (PCOS) symptoms, lifestyle, and overall wellness. 
+A full-stack web app that helps users screen for and manage Polycystic Ovary Syndrome (PCOS). Users upload ultrasound and blood-test reports for AI-assisted risk screening, and track symptoms, mood, water intake, menstrual cycles and supplements.
 
-The platform offers personalized insights, symptom tracking, cycle monitoring, community engagement, and AI-driven recommendations tailored to PCOS management.
+## Technologies Used
 
-## 🚀 Technologies Used
+### Frontend (`client/`)
+- React 19 + Vite
+- Tailwind CSS, Radix UI primitives, `clsx`, `tailwind-merge`
+- React Router, Recharts, Lucide icons
+- `react-dropzone` (uploads), `jspdf` (PDF export)
+- Supabase JS (authentication)
 
-### Frontend (Client)
-- **Framework:** React 19 + Vite
-- **Styling:** Tailwind CSS, Radix UI Primitives, `clsx`, `tailwind-merge`
-- **Routing:** React Router DOM
-- **Data Visualization:** Recharts
-- **Icons:** Lucide React
-- **File Uploads/Generation:** `react-dropzone`, `jspdf`
-- **Networking:** Axios
-
-### Backend (Server)
-- **Framework:** Express.js (Node.js)
-- **Database / Auth:** Supabase (`@supabase/supabase-js`)
-- **AI Integration:** Google Generative AI (`@google/generative-ai`), Groq SDK
-- **File Processing:** `multer` (Uploads), `pdf-parse`, `tesseract.js` (OCR)
+### Backend (`server/`)
+- Express 5 (Node.js)
+- Supabase (Postgres database, Storage, auth token verification)
+- AI: Groq SDK (primary) with Google Gemini (`@google/generative-ai`) as fallback
+- `multer` (uploads), `pdf-parse` (PDF text), `tesseract.js` (OCR for blood-report images)
 
 ---
 
-## 💻 Running the Project Locally
+## Running the Project Locally
 
 ### Prerequisites
-- Node.js installed on your machine.
-- A Supabase account for the database and authentication.
-- API keys for Google Gemini and Groq (for AI features).
+- Node.js 18+
+- A Supabase project
+- A Groq API key and/or a Google Gemini API key (at least one is needed for AI features)
 
 ### 1. Clone the repository
 ```bash
@@ -36,62 +32,105 @@ git clone https://github.com/Alok1725/PCOS.git
 cd PCOS
 ```
 
-### 2. Environment Variables Setup
-You will need to create `.env` files in both the `client` and `server` directories based on the components you are touching.
-*(Note: Do not commit these files to GitHub)*
+### 2. Set up the database (Supabase dashboard)
+1. In the Supabase **SQL Editor**, run these files from the repo root, in this order:
+   `database.sql`, then `database_v2.sql`, `database_v3.sql`, `database_v4.sql`, `database_v5.sql`.
+2. In **Storage**, create a bucket named `reports` and keep it **private** (not public). Uploaded medical reports are stored there. (`database_v5.sql` also sets it to private if it already exists.)
 
-**In `server/.env`:**
+### 3. Environment variables
+Create `server/.env` and `client/.env`. Do not commit them.
+
+**`server/.env`:**
 ```env
-PORT=5000
-SUPABASE_URL=your_supabase_project_url
-SUPABASE_ANON_KEY=your_supabase_anon_key
-GEMINI_API_KEY=your_google_gemini_api_key
+# Optional, defaults to 3001
+PORT=3001
+VITE_SUPABASE_URL=your_supabase_project_url
+# Server only: never expose this key to the client
+SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key
 GROQ_API_KEY=your_groq_api_key
+GEMINI_API_KEY=your_google_gemini_api_key
+
+# Optional: override the preferred Groq text / vision models
+GROQ_MODEL=
+GROQ_VISION_MODEL=
+# Optional: extra allowed CORS origins, comma-separated
+CLIENT_ORIGINS=https://your-frontend.example.com
+# Optional: number of reverse proxies in front of the server (defaults to 1 on Render)
+TRUST_PROXY=
 ```
 
-**In `client/.env`:**
+**`client/.env`:**
 ```env
-VITE_API_BASE=http://localhost:5000
+VITE_SUPABASE_URL=your_supabase_project_url
+VITE_SUPABASE_ANON_KEY=your_supabase_anon_key
+# Optional, defaults to http://localhost:3001
+VITE_API_URL=http://localhost:3001
+# Optional: Google Maps key for the doctor finder. Without it, a "Find on Google Maps" link is shown.
+# Restrict the key by HTTP referrer in Google Cloud.
+VITE_GOOGLE_MAPS_KEY=your_google_maps_key
 ```
 
-### 3. Install Dependencies
-Install packages for both the frontend and backend:
+### 4. Install dependencies
+```bash
+cd server && npm install
+cd ../client && npm install
+```
 
-**Server:**
+### 5. Run the development servers (two terminals)
 ```bash
 cd server
-npm install
+npm run dev        # http://localhost:3001
 ```
-
-**Client:**
 ```bash
 cd client
-npm install
+npm run dev        # http://localhost:5173
 ```
 
-### 4. Run the Development Servers
-You will need to run the client and server concurrently in two separate terminal windows.
-
-**Start the Server:**
-```bash
-cd server
-npm run dev
-# The server will run on http://localhost:5000
-```
-
-**Start the Client:**
-```bash
-cd client
-npm run dev
-# The client will run on http://localhost:5173 (or similar Vite port)
-```
+All `/api` routes require a Supabase access token (`Authorization: Bearer <token>`); the client sends it automatically. `GET /health` is public.
 
 ---
 
-## ✨ Key Features
-- **Dashboard & Tracking:** Monitor daily symptoms, moods, water intake, and sleep.
-- **Cycle Tracking:** Predict and track menstrual cycles specific to PCOS irregularities.
-- **AI Health Assistant:** Get personalized insights using Google Gemini and Groq models.
-- **Lab Report Analysis:** Upload medical PDFs for OCR extraction and AI-driven summary generation.
-- **Community:** Connect with others, share reviews, and participate in a supportive environment.
-- **Assessments:** Take quizzes to gauge PCOS severity and receive actionable wellness tips.
+## Key Features
+- **Report screening:** Upload an ultrasound and/or blood-test report (PDF, JPEG, PNG or WebP, up to 10 MB). Text is extracted (PDF parsing, OCR, or AI vision for ultrasound images) and analyzed by AI into a PCOS risk level, score and recommendations.
+- **Lab values explained:** The Results page shows each value on a bar against its usual range, with a text status and a plain-language note.
+- **Daily tracking:** Symptoms, mood, water intake, supplements and menstrual cycles, with next-period estimates. Days follow the user's local date. On phones, the dashboard splits into "Today" and "Insights and tools" tabs.
+- **AI assistant & insights:** Chat assistant, wellness tips, weekly digest, diet/exercise plans, meal photo scoring and doctor-visit preparation.
+- **Community & consult:** Anonymous community posts, doctor reviews and a doctor finder.
+- **History & export:** Past assessments, PDF export of results and a data export.
+- **Account control:** "Delete Account & Data" in Settings permanently removes the user's records, uploaded files and login.
+- **Light and dark themes:** A blue accent on cool white, or on neutral charcoal. Reduced-motion settings are respected.
+
+### Lab ranges used
+| Test | Usual range |
+|---|---|
+| FSH | 3.5 to 12.5 mIU/mL |
+| LH to FSH ratio | 2 or lower |
+| LH (only when FSH is missing) | 12.6 mIU/mL or lower |
+| AMH | 4.7 ng/mL or lower |
+| Testosterone | 0.6 ng/mL or lower |
+| Fasting insulin | 15 µIU/mL or lower |
+
+Ranges differ between labs and across the cycle. Have a medical professional review them before relying on this app.
+
+---
+
+## Security and reliability
+- The server scopes every query to the signed-in user. It uses the Supabase service-role key, so these checks matter in addition to row-level security.
+- Row-level security is enabled on the tables, and sensitive tables accept writes only from the server.
+- Uploads are checked by their actual file contents, stored in a private bucket, and limited in size.
+- Inputs are validated, requests are rate limited per user, and server errors don't expose internal details.
+- The client handles expired sessions, logout in another tab, timeouts, offline use and page errors with a message instead of a blank screen.
+
+## Project layout
+```
+client/            React app (pages, components, lib, utils)
+server/            Express API (routes, services, middleware, utils)
+database*.sql      Schema and security migrations, run in order
+```
+
+## Deploying
+- Set the environment variables above on your host, including `VITE_API_URL` and, if you use the doctor finder map, `VITE_GOOGLE_MAPS_KEY` (both are read when the client is built).
+- Add your frontend's address to `CLIENT_ORIGINS` and to the redirect URLs in Supabase Authentication.
+- Turn on leaked-password protection in Supabase Authentication settings.
+
+> This app provides screening support only and is not a medical diagnosis.
