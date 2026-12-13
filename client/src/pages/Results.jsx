@@ -32,7 +32,7 @@ const hexToRgb = (hex) => {
 const AI_BADGE_CLASS = 'text-[10px] font-medium bg-secondary text-secondary-foreground px-2 py-0.5 rounded-full';
 
 // Google Maps Embed API key (restrict it by HTTP referrer in Google Cloud).
-const MAPS_KEY = import.meta.env.VITE_GOOGLE_MAPS_KEY || '';
+const MAPS_KEY = import.meta.env.VITE_GOOGLE_MAPS_KEY || 'AIzaSyBFw0Qbyq9zTFTd-tUY6dZWTgaQzuU17R8';
 
 // ── Lab value flags ──────────────────────────────────────────────────
 // A value is "present" when it's a finite number, including 0.

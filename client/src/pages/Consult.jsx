@@ -13,7 +13,7 @@ import {
 
 // Google Maps Embed API key (restrict it by HTTP referrer in Google Cloud).
 // Without one the embedded map is replaced by a link to Google Maps.
-const MAPS_KEY = import.meta.env.VITE_GOOGLE_MAPS_KEY || '';
+const MAPS_KEY = import.meta.env.VITE_GOOGLE_MAPS_KEY || 'AIzaSyBFw0Qbyq9zTFTd-tUY6dZWTgaQzuU17R8';
 
 const SPECIALIST_TYPES = [
   { id: 'gynecologist', title: 'Gynecologist', subtitle: 'PCOS diagnosis, menstrual issues', icon: Heart, searchQuery: 'gynecologist+doctor+near+me' },

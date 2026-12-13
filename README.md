@@ -65,7 +65,7 @@ VITE_SUPABASE_URL=your_supabase_project_url
 VITE_SUPABASE_ANON_KEY=your_supabase_anon_key
 # Optional, defaults to http://localhost:3001
 VITE_API_URL=http://localhost:3001
-# Optional: Google Maps key for the doctor finder. Without it, a "Find on Google Maps" link is shown.
+# Optional: your own Google Maps key for the doctor finder (overrides the default).
 # Restrict the key by HTTP referrer in Google Cloud.
 VITE_GOOGLE_MAPS_KEY=your_google_maps_key
 ```
@@ -129,7 +129,7 @@ database*.sql      Schema and security migrations, run in order
 ```
 
 ## Deploying
-- Set the environment variables above on your host, including `VITE_API_URL` and, if you use the doctor finder map, `VITE_GOOGLE_MAPS_KEY` (both are read when the client is built).
+- Set the environment variables above on your host, including `VITE_API_URL` (read when the client is built).
 - Add your frontend's address to `CLIENT_ORIGINS` and to the redirect URLs in Supabase Authentication.
 - Turn on leaked-password protection in Supabase Authentication settings.
 
